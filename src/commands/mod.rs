@@ -39,6 +39,12 @@ pub fn refuse<T>(msg: impl Into<String>) -> Result<T, Error> {
 }
 
 pub async fn on_error(e: poise::FrameworkError<'_, Data, Error>) {
+    if let poise::FrameworkError::Setup { error, .. } = &e {
+        // Without setup the bot stays connected but answers no command, and Docker restarts only
+        // a process that exits: exit, for `restart: unless-stopped` to start it over.
+        tracing::error!("setup failed, exiting so the bot is restarted: {error:#}");
+        std::process::exit(1);
+    }
     let poise::FrameworkError::Command { error, ctx, .. } = e else {
         if let Err(e) = poise::builtins::on_error(e).await {
             tracing::warn!("error handler: {e}");
