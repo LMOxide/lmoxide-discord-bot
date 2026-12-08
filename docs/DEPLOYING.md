@@ -75,4 +75,8 @@ secrets declared. The `lmoxide` process serves the API at the root of its HTTP l
 shared with the patch server), so the bot reaches it on the compose network without going
 through Caddy.
 
+Keep a restart policy (`restart: unless-stopped` or `always`). If the bot can't register its
+commands with Discord at startup, it retries for about a minute and then exits, so Docker
+starts it again. Without a restart policy it stays stopped.
+
 The bot only connects out (to Discord and the API); it opens no ports.

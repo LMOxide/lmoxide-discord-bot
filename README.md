@@ -19,6 +19,9 @@ roles decide their GM level in game.
 
 Answers are visible only to the person who ran the command, except `/status`, `/online` and `/version`.
 
+The bot's Discord status is **Playing LMOxide v\<version\>**: the game server's version from
+`GET /v1/version` (the API's while the game server is down), checked every 5 minutes.
+
 ## How it works
 
 The bot talks only to the LMOxide REST API (`lmoxide-api`), with two kinds of keys:

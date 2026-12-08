@@ -177,6 +177,7 @@ pub async fn on_event(fw: poise::FrameworkContext<'_, Data, Error>, event: &sere
         serenity::FullEvent::Ready { .. } if !data.sync_started.swap(true, std::sync::atomic::Ordering::SeqCst) => {
             start_periodic(ctx.clone(), data.clone());
             crate::friends::start(ctx.clone(), data.clone());
+            crate::presence::start(ctx.clone(), data.clone());
         }
         serenity::FullEvent::InteractionCreate { interaction: serenity::Interaction::Component(c) } if crate::friends::is_ours(c) => {
             let (ctx, data, c) = (ctx.clone(), data.clone(), c.clone());

@@ -7,6 +7,7 @@ mod api;
 mod commands;
 mod config;
 mod friends;
+mod presence;
 mod store;
 mod sync;
 
@@ -17,9 +18,9 @@ use std::{
     collections::HashSet,
     path::PathBuf,
     sync::{Arc, Mutex, RwLock, atomic::AtomicBool},
+    time::Duration,
 };
 
-use anyhow::Context as _;
 use clap::Parser;
 use poise::serenity_prelude as serenity;
 use tracing_subscriber::EnvFilter;
@@ -83,6 +84,32 @@ impl Inner {
     }
 }
 
+/// Waits before each retry of the command registration (so 5 tries over about a minute).
+const REGISTER_RETRIES: [Duration; 4] =
+    [Duration::from_secs(2), Duration::from_secs(5), Duration::from_secs(15), Duration::from_secs(30)];
+
+/// Runs `f`, and again after each of `waits` while it fails; the last error, with `what`, if
+/// every try fails.
+async fn retry<T, E, Fut>(what: &str, waits: &[Duration], mut f: impl FnMut() -> Fut) -> anyhow::Result<T>
+where
+    E: std::fmt::Display,
+    Fut: std::future::Future<Output = Result<T, E>>,
+{
+    let mut waits = waits.iter();
+    loop {
+        match f().await {
+            Ok(v) => return Ok(v),
+            Err(e) => match waits.next() {
+                Some(wait) => {
+                    tracing::warn!("{what} failed, retrying in {}s: {e}", wait.as_secs());
+                    tokio::time::sleep(*wait).await;
+                }
+                None => return Err(anyhow::anyhow!("{what}: {e}")),
+            },
+        }
+    }
+}
+
 #[tokio::main]
 async fn main() -> anyhow::Result<()> {
     tracing_subscriber::fmt()
@@ -118,9 +145,14 @@ async fn main() -> anyhow::Result<()> {
         .setup(move |ctx, ready, framework| {
             Box::pin(async move {
                 tracing::info!(user = %ready.user.name, "connected to Discord");
-                poise::builtins::register_in_guild(ctx, &framework.options().commands, data.guild())
-                    .await
-                    .context("registering the commands in the server")?;
+                // Discord sometimes answers with an error page (2026-10-30: not JSON). A failed
+                // setup leaves the bot connected but without its commands, so retry, and if it
+                // still fails, on_error exits for the container to restart it.
+                retry("registering the commands in the server", &REGISTER_RETRIES, || {
+                    poise::builtins::register_in_guild(ctx, &framework.options().commands, data.guild())
+                })
+                .await?;
+                tracing::info!(commands = framework.options().commands.len(), "commands registered");
                 Ok(data)
             })
         })
@@ -137,4 +169,32 @@ async fn main() -> anyhow::Result<()> {
     });
     client.start().await?;
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use std::sync::atomic::{AtomicU32, Ordering};
+
+    use super::*;
+
+    #[tokio::test]
+    async fn retry_until_it_works_or_the_waits_run_out() {
+        let waits = [Duration::ZERO; 3];
+        // works on the third try
+        let tries = AtomicU32::new(0);
+        let r = retry("x", &waits, || async {
+            if tries.fetch_add(1, Ordering::SeqCst) < 2 { Err("down") } else { Ok(7) }
+        })
+        .await;
+        assert_eq!((r.unwrap(), tries.load(Ordering::SeqCst)), (7, 3));
+        // never works: one try plus one per wait, then the last error
+        let tries = AtomicU32::new(0);
+        let r: anyhow::Result<()> = retry("registering", &waits, || async {
+            tries.fetch_add(1, Ordering::SeqCst);
+            Err("not JSON")
+        })
+        .await;
+        assert_eq!(tries.load(Ordering::SeqCst), 4);
+        assert_eq!(r.unwrap_err().to_string(), "registering: not JSON");
+    }
 }
